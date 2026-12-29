@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-from huggingface_hub import get_token
+from reachy_mini.apps.sources.hf_auth import get_hf_token as get_token
 import numpy as np
 from scipy.signal import resample_poly
 from websockets.sync.client import connect
@@ -34,13 +34,13 @@ def synthesize(name, hardware_id, stop):
         raise VoiceError(f"Reachy voice session unavailable (HTTP {response.status_code}).")
     url = response.json()["connect_url"]
     target = urlsplit(url)
-    if target.scheme != "wss" or not target.path.endswith("/realtime") or target.username:
+    if target.scheme not in ("wss", "https") or not target.path.endswith("/realtime") or target.username:
         raise VoiceError("Unexpected Reachy voice session address.")
     pcm = {"type": "audio/pcm", "rate": None}
     phrase = f"I hear {'an' if name[0].lower() in 'aeiou' else 'a'} {name}!"
     parts = bytearray()
     transcript = ""
-    with connect(url, additional_headers={"Authorization": auth, "OpenAI-Beta": "realtime=v1"},
+    with connect(target._replace(scheme="wss").geturl(), additional_headers={"Authorization": auth, "OpenAI-Beta": "realtime=v1"},
                  open_timeout=10, close_timeout=1) as ws:
         ws.send(json.dumps({"type": "session.update", "session": {
             "type": "realtime", "instructions": "Read the supplied sentence verbatim in English. Never add comments or change the species name.",
