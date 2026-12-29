@@ -1,5 +1,7 @@
 """Generate PCM locally. Only the listening thread calls this module."""
 import ctypes as c
+from pathlib import Path
+from zipfile import ZipFile
 from functools import lru_cache
 
 import espeakng_loader
@@ -16,7 +18,15 @@ def engine():
     return lib, rate
 
 
-def announce(media, name):
+def announce(media, name, label_index):
+    with ZipFile(Path(__file__).parent / "model/aiden.zip") as clips:
+        key = f"{label_index}.pcm"
+        if key in clips.namelist():
+            pcm = np.frombuffer(clips.read(key), dtype="<i2").astype("f") / 32768
+            rate = media.get_output_audio_samplerate()
+            media.push_audio_sample(resample_poly(pcm, rate, 16000))
+            return len(pcm) / 16000
+
     lib, rate = engine()
     parts = []
 

@@ -13,8 +13,10 @@ import numpy as np
 from reachy_mini import ReachyMini
 from scipy.signal import resample_poly
 
-from reachy_birdwatch.main import ReachyBirdwatch, Detector, turn
+from reachy_birdwatch.main import ReachyBirdwatch, Detector, turn, bearing
 
+assert bearing([(1, None)]) is None
+assert bearing([(1, .1), (.8, 2), (.7, 2), (.6, 2)]) == 2
 port = 18127
 with urlopen(f"http://127.0.0.1:{port}/api/daemon/status", timeout=3) as response:
     state = json.load(response)
@@ -53,7 +55,7 @@ with TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(
             observations.append(math.degrees(math.atan2(pose[1, 0], pose[0, 0])))
 
         proxy = Mock(media=media, goto_target=robot.goto_target, get_current_head_pose=robot.get_current_head_pose)
-        with patch("reachy_birdwatch.main.turn", measure):
+        with patch("reachy_birdwatch.main.turn", measure), patch("reachy_birdwatch.main.urlopen", side_effect=OSError):
             app.run(proxy, app.stop_event)
         measure(proxy, -25)
         measure(proxy, 0)

@@ -51,6 +51,32 @@ def guide(latin):
                 link=info["content_urls"]["desktop"]["page"])
 
 
+def bearing(readings):
+    # Bird calls often lack the speech flag. Favor active, high-frequency frames.
+    valid = [(power, angle) for power, angle in readings if angle is not None]
+    if not valid:
+        return None
+    strongest = sorted(valid, reverse=True)[:7]
+    return float(np.median([a for power, a in strongest if power >= strongest[0][0] * .15]))
+
+
+def read_angle(media):
+    try:
+        with urlopen("http://127.0.0.1:8000/api/state/doa", timeout=.08) as response:
+            reading = json.load(response)
+        if reading and 0 <= reading["angle"] <= math.pi:
+            return reading["angle"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        doa = media.get_DoA()
+        if doa and 0 <= doa[0] <= math.pi:
+            return doa[0]
+    except Exception:
+        LOG.debug("Direction unavailable", exc_info=True)
+    return None
+
+
 def turn(robot, yaw):
     robot.goto_target(head=create_head_pose(yaw=yaw, degrees=True), duration=.85)
 
@@ -89,12 +115,13 @@ class ReachyBirdwatch(ReachyMiniApp):
         except (OSError, ValueError, KeyError):
             return {}
 
-    def react(self, robot, stop, match, angle):
+    def react(self, robot, stop, match, angle, speak=True):
         name, latin, score = match
         yaw = None if angle is None else round(max(-25, min(25, 90 - math.degrees(angle))), 1)
-        with sqlite3.connect(self.db) as db:
-            db.execute("INSERT INTO visits VALUES (?,?,?,?,?)",
-                       (datetime.now().isoformat(timespec="seconds"), name, latin, score, yaw))
+        if speak:
+            with sqlite3.connect(self.db) as db:
+                db.execute("INSERT INTO visits VALUES (?,?,?,?,?)",
+                           (datetime.now().isoformat(timespec="seconds"), name, latin, score, yaw))
         self.status = "Heard " + name
         self.notice = "Direction unavailable" if yaw is None else ""
         if yaw is not None:
@@ -104,9 +131,11 @@ class ReachyBirdwatch(ReachyMiniApp):
                 LOG.exception("Head movement failed")
                 self.notice = "Head movement unavailable"
         try:
-            if not stop.is_set():
+            if speak and not stop.is_set():
                 from .voice import announce
-                stop.wait(announce(robot.media, name) + .3)
+                stop.wait(announce(robot.media, name, LABELS.index(f"{latin}_{name}")) + .4)
+            elif not speak:
+                stop.wait(1.5)
         except Exception:
             LOG.exception("Announcement failed")
             self.notice = "Voice unavailable"
@@ -127,9 +156,10 @@ class ReachyBirdwatch(ReachyMiniApp):
         media.start_recording()
         media.start_playing()
         audio = np.empty(0, dtype="f")
-        directions = deque(maxlen=12)
+        directions = deque(maxlen=30)
         last_seen = {}
-        next_angle = rate // 4
+        last_turn = -math.inf
+        next_angle = rate // 10
         quiet_until = 0
         last_audio = time.monotonic()
         self.status = "Listening"
@@ -150,27 +180,28 @@ class ReachyBirdwatch(ReachyMiniApp):
                 mono = chunk.mean(axis=1) if chunk.ndim == 2 else chunk
                 audio = np.concatenate((audio, mono))
                 if len(audio) >= next_angle:
-                    try:
-                        doa = media.get_DoA()
-                    except Exception:
-                        doa = None
-                    angle = doa[0] if doa and 0 <= doa[0] <= math.pi else None
-                    directions.append((np.mean(audio[-rate//4:] ** 2), angle))
-                    next_angle += rate // 4
+                    frame = audio[next_angle - rate//10:next_angle]
+                    directions.append((np.mean(np.diff(frame) ** 2), read_angle(media)))
+                    next_angle += rate // 10
                 if len(audio) < rate * 3:
                     continue
                 match = detector.detect(audio[:rate * 3], rate)
                 audio = audio[rate:]
                 next_angle -= rate
-                if not match or now - last_seen.get(match[1], -math.inf) < 60:
+                if not match:
                     continue
-                last_seen[match[1]] = now
-                angle = max(directions, key=lambda pair: pair[0])[1]
-                self.react(reachy_mini, stop_event, match, angle)
+                speak = now - last_seen.get(match[1], -math.inf) >= 60
+                angle = bearing(directions)
+                if not speak and (angle is None or now - last_turn < 8):
+                    continue
+                if speak:
+                    last_seen[match[1]] = now
+                last_turn = now
+                self.react(reachy_mini, stop_event, match, angle, speak)
                 quiet_until = time.monotonic() + .7
                 audio = np.empty(0, dtype="f")
                 directions.clear()
-                next_angle = rate // 4
+                next_angle = rate // 10
         finally:
             media.stop_recording()
             media.stop_playing()
