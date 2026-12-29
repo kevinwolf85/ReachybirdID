@@ -1,4 +1,4 @@
-"""Reachy Birdwatch. Only metadata leaves the three-second audio buffer."""
+"""Reachy Birdwatch. Only metadata is saved from microphone and camera input."""
 from collections import deque
 from datetime import datetime
 from functools import lru_cache
@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import sqlite3
 from fastapi import Request as WebRequest, HTTPException
+from .vision import VisualCheck
 from .voice import Aiden, VoiceError
 import time
 from urllib.parse import quote
@@ -21,6 +22,9 @@ from scipy.signal import resample_poly
 MODEL = Path(__file__).parent / "model"
 LABELS = next(MODEL.glob("*Labels.txt")).read_text().splitlines()
 LOG = logging.getLogger(__name__)
+VISITS = """SELECT v.rowid AS id, v.*, c.visit_id IS NOT NULL AS confirmed
+            FROM visits AS v LEFT JOIN confirmations AS c
+            ON c.visit_id = v.rowid AND c.stamp = v.stamp AND c.latin = v.latin"""
 
 
 class Detector:
@@ -90,42 +94,49 @@ class ReachyBirdwatch(ReachyMiniApp):
         super().__init__(*args, **kwargs)
         self.status = "Preparing BirdNET"
         self.notice = ""
-        self.pending_name = None
+        self.pending_replay = None
         self.next_request = 0
         self.voice = Aiden()
+        self.vision = VisualCheck()
         self.db = Path.home() / ".local/share/reachy_birdwatch/journal.sqlite"
         self.db.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS visits
                 (stamp TEXT, name TEXT, latin TEXT, score REAL, yaw REAL)""")
+            # Keep the original five-column table usable by earlier releases.
+            db.execute("""CREATE TABLE IF NOT EXISTS confirmations
+                (visit_id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, latin TEXT NOT NULL)""")
         self.settings_app.get("/journal")(self.journal)
         self.settings_app.get("/species")(self.species)
 
         self.settings_app.post("/say")(self.say)
 
-    async def say(self, request: WebRequest, latin: str):
+    async def say(self, request: WebRequest, latin: str, visit_id: int | None = None):
         if request.headers.get("X-Birdwatch") != "journal":
             raise HTTPException(403)
         wait = math.ceil(self.next_request - time.monotonic())
-        if self.pending_name or wait > 0:
+        if self.pending_replay or wait > 0:
             raise HTTPException(429, "Replay busy", headers={"Retry-After": str(max(1, wait))})
         with sqlite3.connect(self.db) as db:
-            row = db.execute("SELECT name FROM visits WHERE latin=? LIMIT 1", (latin,)).fetchone()
-        if not row or f"{latin}_{row[0]}" not in LABELS:
+            db.row_factory = sqlite3.Row
+            row = db.execute(VISITS + """ WHERE v.latin=? AND (? IS NULL OR v.rowid=?)
+                             ORDER BY v.rowid DESC LIMIT 1""", (latin, visit_id, visit_id)).fetchone()
+        if not row or f"{latin}_{row['name']}" not in LABELS:
             raise HTTPException(404)
+        replay = (row["name"], visit_id is not None and bool(row["confirmed"]))
         delay = self.voice.remaining()
-        if delay and row[0] not in self.voice.cache:
+        if delay and not self.voice.cached(*replay):
             raise HTTPException(429, "Voice cooldown", headers={"Retry-After": str(delay)})
         self.next_request = time.monotonic() + 12
-        self.pending_name = row[0]
+        self.pending_replay = replay
         return {"queued": True}
 
-    def play_name(self, robot, name, stop):
-        if self.voice.remaining() and name not in self.voice.cache:
+    def play_name(self, robot, name, stop, confirmed=False):
+        if self.voice.remaining() and not self.voice.cached(name, confirmed):
             return
         self.status = "Preparing voice · " + name
         try:
-            duration = self.voice.announce(robot, name, stop)
+            duration = self.voice.announce(robot, name, stop, confirmed)
             self.status = "Speaking · " + name
             stop.wait(duration + .4)
         except VoiceError as exc:
@@ -138,12 +149,13 @@ class ReachyBirdwatch(ReachyMiniApp):
         today = datetime.now().date().isoformat()
         with sqlite3.connect(self.db) as db:
             db.row_factory = sqlite3.Row
-            visits = db.execute("SELECT * FROM visits WHERE substr(stamp,1,10)=? ORDER BY rowid DESC",
+            visits = db.execute(VISITS + " WHERE substr(v.stamp,1,10)=? ORDER BY v.rowid DESC",
                                 (day or today,)).fetchall()
             days = [r[0] for r in db.execute("SELECT DISTINCT substr(stamp,1,10) FROM visits ORDER BY 1 DESC")]
         return dict(status=self.status, notice=self.notice, today=today, days=days,
                     voice_retry=self.voice.remaining(),
-                    visits=[dict(v, replay=v["name"] in self.voice.cache) for v in visits])
+                    visits=[dict(v, confirmed=bool(v["confirmed"]),
+                                 replay=self.voice.cached(v["name"], bool(v["confirmed"]))) for v in visits])
 
     def species(self, latin: str):
         with sqlite3.connect(self.db) as db:
@@ -158,9 +170,10 @@ class ReachyBirdwatch(ReachyMiniApp):
         name, latin, score = match
         yaw = None if angle is None else round(max(-25, min(25, 90 - math.degrees(angle))), 1)
         if speak:
+            stamp = datetime.now().isoformat(timespec="seconds")
             with sqlite3.connect(self.db) as db:
-                db.execute("INSERT INTO visits VALUES (?,?,?,?,?)",
-                           (datetime.now().isoformat(timespec="seconds"), name, latin, score, yaw))
+                visit_id = db.execute("INSERT INTO visits VALUES (?,?,?,?,?)",
+                                      (stamp, name, latin, score, yaw)).lastrowid
         self.status = "Heard " + name
         self.notice = "Direction unavailable" if yaw is None else ""
         if yaw is not None:
@@ -171,7 +184,18 @@ class ReachyBirdwatch(ReachyMiniApp):
                 self.notice = "Head movement unavailable"
         try:
             if speak and not stop.is_set():
-                self.play_name(robot, name, stop)
+                self.status = "Checking for a visual match · " + name
+                confirmed = self.vision.confirm(robot.media, latin, stop)
+                if confirmed:
+                    try:
+                        with sqlite3.connect(self.db) as db:
+                            db.execute("INSERT OR REPLACE INTO confirmations VALUES (?,?,?)",
+                                       (visit_id, stamp, latin))
+                    except sqlite3.Error:
+                        LOG.exception("Could not save the visual match")
+                        self.notice = "Visual match could not be saved"
+                if not stop.is_set():
+                    self.play_name(robot, name, stop, confirmed)
             elif not speak:
                 stop.wait(1.5)
         except Exception:
@@ -204,10 +228,11 @@ class ReachyBirdwatch(ReachyMiniApp):
         try:
             while not stop_event.is_set():
                 self.voice.expire()
-                if self.pending_name:
+                if self.pending_replay:
                     self.notice = ""
-                    self.play_name(reachy_mini, self.pending_name, stop_event)
-                    self.pending_name = None
+                    name, confirmed = self.pending_replay
+                    self.play_name(reachy_mini, name, stop_event, confirmed)
+                    self.pending_replay = None
                     quiet_until = time.monotonic() + .7
                     audio = np.empty(0, dtype="f")
                     directions.clear()

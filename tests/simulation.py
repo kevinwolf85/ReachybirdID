@@ -10,6 +10,7 @@ from urllib.request import urlopen
 import wave
 
 import numpy as np
+from PIL import Image
 from reachy_mini import ReachyMini
 from scipy.signal import resample_poly
 
@@ -37,6 +38,8 @@ with TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(
     media.get_input_audio_samplerate.return_value = 16000
     media.get_output_audio_samplerate.return_value = 16000
     media.get_DoA.return_value = (math.pi / 4, False)
+    photos = sorted((Path(__file__).parent / "fixtures").glob("house-finch*.jpg"))
+    media.get_frame.side_effect = [np.array(Image.open(p).convert("RGB"))[:, :, ::-1] for p in photos]
     chunks = iter(np.split(np.column_stack([audio, audio]), 150))
 
     def sample():
@@ -67,9 +70,11 @@ with TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(
     visits = app.journal()["visits"]
     print(visits, app.notice)
     assert len(visits) == 1 and visits[0]["name"] == "House Finch"
+    assert visits[0]["confirmed"] and media.get_frame.call_count == 2
     assert app.journal("2000-01-01")["visits"] == []
     pcm = media.push_audio_sample.call_args.args[0]
     assert len(pcm) > 8000 and .05 < np.max(np.abs(pcm)) <= 1
     assert not app.notice
-    assert speak.call_args.args[0] == "House Finch"
+    speak.assert_called_once()
+    assert speak.call_args.args[0] == "House Finch" and speak.call_args.args[3] is True
     print("Simulation passed")

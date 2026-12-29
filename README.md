@@ -5,7 +5,7 @@ colorFrom: green
 colorTo: yellow
 sdk: static
 pinned: false
-short_description: Listen for birds, announce calls and keep a daily journal
+short_description: Identify bird calls and check for a matching bird on camera
 tags:
  - reachy_mini
  - reachy_mini_python_app
@@ -14,7 +14,7 @@ license: cc-by-nc-sa-4.0
 
 # Reachy Birdwatch
 
-A standalone app for Reachy Mini Wireless. With the app running, place the robot indoors near an open window. No Mac, microphone server, API key or cloud inference is required.
+Birdwatch 1.4 runs on Reachy Mini Wireless. Reachy identifies a bird by sound, turns toward the call and checks for the same species on camera. A green **✓ Visually confirmed** badge marks matching entries. Both recognition steps work offline without a Mac.
 
 ## Installation and use
 
@@ -22,7 +22,22 @@ Open Reachy Mini Control, connect to your robot and sign in to Hugging Face. In 
 
 BirdNET checks a rolling three-second window every second. A top score of at least 0.70 triggers a tentative ID, a small turn toward the median bearing of the strongest high-frequency frames, and a spoken announcement. The head returns to center. Without a bearing, Reachy skips the turn. Repeat announcements and journal entries are suppressed for a minute. Reachy can turn again after eight seconds. Scores are not probabilities. Other noise, recordings and non-bird wildlife can produce misleading matches. The microphone array estimates direction, not distance or bird position.
 
-The robot stores times, names, scores and requested head angles in `~/.local/share/reachy_birdwatch/journal.sqlite` using its own clock. Open the date picker to revisit earlier days. Entries persist until the database is removed. No audio or video is saved. The SDK may initialize camera hardware but Birdwatch never reads frames. Opening the guide requests the scientific name from English Wikipedia and the browser loads its image from Wikimedia. The journal, movement and classifier work offline. Aiden speech needs an internet connection and a Hugging Face sign-in on Reachy. The app sends the announcement text and normal session authentication including the hardware ID to the hosted Reachy service. Select a journal entry and choose **Say name** to request speech again. Photos are reference images, not sightings captured by Reachy.
+Already have Birdwatch? Stop it in Reachy Mini Control, choose **Update** when available, start it and refresh the journal. Earlier entries retain their audio results. The new badge only applies to detections made with visual checks.
+
+## How visual confirmation works
+
+For each new eligible detection, Birdwatch checks up to three camera frames, starting after the turn when a bearing is available. It uses the current view if there is no bearing. A local MobileDet model finds a bird (score ≥ 0.60) and a MobileNet V2 model independently names the strongest usable bird crop (score ≥ 0.70). The crop must be at least 32 pixels on its shorter side and 64 on its longer side. Two distinct frames must give the audio species as their top visual result within a two-second window. The bird in view may be a different individual from the one calling.
+
+- **Match** — Aiden can say “I hear a House Finch, and I can see one too!” The entry keeps its badge even if speech is unavailable.
+- **Anything else** — The original audio identification and announcement stand. Birdwatch skips unsupported species and tolerates an unavailable camera. A different bird, blocked view or low score can leave a sighting without a badge.
+
+Of the 964 visual species labels, 846 share an exact scientific name with the bundled BirdNET labels. This measures coverage, not accuracy. Place Reachy indoors with a clear view of a nearby, well-lit feeder. Distant birds can be too small in the wide-angle view. A recording without a visible bird is a good audio-only check.
+
+## Journal and privacy
+
+The robot stores times, names, audio scores, requested angles and match flags in `~/.local/share/reachy_birdwatch/journal.sqlite`. Use the date picker to revisit earlier days. Entries persist until the database is removed. Birdwatch processes frames only during a check and never saves or uploads microphone audio or camera images. The SDK manages the camera stream. The guide requests the scientific name from English Wikipedia and displays a Wikimedia reference image.
+
+Aiden needs an internet connection and Hugging Face sign-in on Reachy. The hosted service receives one announcement text per uncached request and normal session authentication including the hardware ID. A confirmed announcement tells the service that the species was also seen. Choose **Say name** to replay the selected entry. Confirmed and audio-only speech are cached separately.
 
 ## Speech and rate limits
 
@@ -52,8 +67,10 @@ python -m unittest discover -s tests
 python tests/simulation.py soundscape.wav
 ```
 
-The test uses recorded audio, synthetic bearings, real model inference, mocked speech audio, a temporary journal and MuJoCo pose feedback. It does not verify robot hardware or the published installation flow.
+The simulation pairs recorded audio with two sample photos, synthetic bearings, real model inference, mocked speech, a temporary journal and MuJoCo pose feedback. Hardware camera timing and outdoor accuracy require separate field testing.
 
 ## Attribution
 
 Includes the unmodified BirdNET Global 6K v2.4 model and labels from [birdnetlib 0.18.1](https://pypi.org/project/birdnetlib/0.18.1/) by the [BirdNET team](https://birdnet.cornell.edu/), Cornell Lab of Ornithology and Chemnitz University of Technology. The model is for noncommercial use under [CC BY-NC-SA 4.0](reachy_birdwatch/model/LICENSE). This distribution is for noncommercial use. Voice announcements use Aiden through the same Hugging Face realtime session service as the Reachy Mini Conversation app. Pronunciation and response time may vary.
+
+The two unmodified quantized vision models and `inat_bird_labels.txt` come from [Google Coral test_data](https://github.com/google-coral/test_data/tree/104342d2d3480b3e66203073dac24f4e2dbb4c41) with its [Apache 2.0 license](reachy_birdwatch/vision_models/LICENSE). Test photos [House Finch](https://commons.wikimedia.org/wiki/File:House_Finch_(30560433337).jpg) and [House Finch (male)](https://commons.wikimedia.org/wiki/File:House_Finch_(male)_(23934285480).jpg) are public-domain images from Shenandoah National Park via Wikimedia Commons. They are excluded from the robot package.

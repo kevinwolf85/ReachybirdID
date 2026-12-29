@@ -70,7 +70,7 @@ class Aiden:
             raise VoiceError("Sign in to Hugging Face in Reachy Mini Control for Aiden.")
         auth = "Bearer " + token
         response = httpx.post(ALLOCATOR, headers={"X-Reachy-Mini-Authorization": auth,
-                              "User-Agent": "Reachy-Birdwatch/1.3"},
+                              "User-Agent": "Reachy-Birdwatch/1.4"},
                               json={"hardware_id": hardware_id} if hardware_id else {}, timeout=8)
         if response.status_code in (429, 503):
             self.pause(response.headers)
@@ -93,12 +93,13 @@ class Aiden:
             "audio": {"input": {"format": pcm}, "output": {"format": pcm, "voice": "Aiden"}},
             "tools": []}}))
 
-    def request(self, name, hardware_id, stop):
+    def request(self, name, hardware_id, stop, confirmed=False):
         self.expire()
         ready = self.ws is not None and self.ws.close_code is None
         if not ready:
             self.open(hardware_id)
-        phrase = f"I hear {'an' if name[0].lower() in 'aeiou' else 'a'} {name}!"
+        phrase = f"I hear {'an' if name[0].lower() in 'aeiou' else 'a'} {name}"
+        phrase += ", and I can see one too!" if confirmed else "!"
         parts = bytearray()
         transcript = ""
         deadline = time.monotonic() + 20
@@ -143,14 +144,18 @@ class Aiden:
                 raise VoiceError("Aiden returned no audio.")
         raise VoiceError("Aiden timed out.")
 
-    def synthesize(self, name, hardware_id, stop):
-        if name in self.cache:
-            self.cache.move_to_end(name)
-            return self.cache[name]
+    def cached(self, name, confirmed=False):
+        return (name, confirmed) in self.cache
+
+    def synthesize(self, name, hardware_id, stop, confirmed=False):
+        key = (name, confirmed)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
         if self.remaining():
             raise VoiceError("Aiden is cooling down.")
         try:
-            data = self.request(name, hardware_id, stop)
+            data = self.request(name, hardware_id, stop, confirmed)
         except Exception as exc:
             self.close()
             if isinstance(exc, VoiceError):
@@ -159,13 +164,13 @@ class Aiden:
             raise VoiceError(f"Aiden unavailable ({type(exc).__name__}).") from None
         self.last_use = time.monotonic()
         self.backoff = 60
-        self.cache[name] = data
+        self.cache[key] = data
         if len(self.cache) > 64:
             self.cache.popitem(last=False)
         return data
 
-    def announce(self, robot, name, stop):
-        data = self.synthesize(name, robot.client.get_status(wait=False).hardware_id, stop)
+    def announce(self, robot, name, stop, confirmed=False):
+        data = self.synthesize(name, robot.client.get_status(wait=False).hardware_id, stop, confirmed)
         if stop.is_set():
             return 0
         audio = np.frombuffer(data, dtype="<i2").astype("f") / 32768

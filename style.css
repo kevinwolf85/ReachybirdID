@@ -31,5 +31,6 @@ details{border-top:1px solid var(--line)}
 details p{padding-bottom:1rem}
 code{overflow-wrap:anywhere}
 footer span{margin-right:auto}
+.match{display:inline-block;background:#c2ebcc;color:#104e34;border-radius:2rem;padding:.3rem .85rem;font-size:.9rem;font-weight:650}
 @media(max-width:740px){:root{font-size:16px}section,.hero{grid-template-columns:1fr;gap:2rem}header,nav,footer{gap:1rem}figure{max-width:480px;margin:auto}.hero h1{font-size:clamp(54px,13vw,80px)}}
 @media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}.cta{transition:none}}

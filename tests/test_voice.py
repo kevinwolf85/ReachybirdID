@@ -74,6 +74,23 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(self.say("Finch"), b"ab")
         self.assertEqual(self.post.call_count, 3)
 
+    def test_confirmation_and_plain_replay_never_share_audio(self):
+        name = "Blue Jay"
+        self.reply(name)
+        self.voice.synthesize(name, "test", self.stop, confirmed=True)
+        self.assertFalse(self.voice.cached(name))
+        self.reply(name, fresh=False)
+        self.say(name)
+        self.assertTrue(self.voice.cached(name, True))
+        self.assertTrue(self.voice.cached(name, False))
+        self.voice.synthesize(name, "test", self.stop, confirmed=True)
+        self.say(name)
+        sent = [json.loads(call.args[0]) for call in self.ws.send.call_args_list]
+        phrases = [m["item"]["content"][0]["text"] for m in sent if "item" in m]
+        self.assertEqual(phrases, ["I hear a Blue Jay, and I can see one too!", "I hear a Blue Jay!"])
+        self.post.assert_called_once()
+        self.connect.assert_called_once()
+
     def test_exponential_and_date(self):
         self.response.status_code = 429
         for delay in [60,120,240,480,900,900]:
@@ -108,7 +125,7 @@ class SpeechTests(unittest.TestCase):
             for i in range(1000):
                 self.say(str(i))
         self.assertEqual(len(self.voice.cache), 64)
-        self.assertNotIn("0", self.voice.cache)
+        self.assertFalse(self.voice.cached("0"))
 
     def test_untrusted_endpoint(self):
         self.response.json.return_value = {"connect_url":"ws://example.org/realtime"}

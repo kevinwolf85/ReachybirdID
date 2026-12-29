@@ -13,6 +13,10 @@ img{width:100%;height:clamp(210px,28vw,350px);object-fit:contain;display:block;b
 button{width:100%;border:0;text-align:left;border-bottom:1px solid #d4d8ca;padding:15px 12px}
 button[aria-pressed=true]{background:#dae5cd}button:hover{background:#e8eddf}time,em,footer{color:#52695e}
 footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px;overflow:auto}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px 12px}
+.row b{overflow-wrap:anywhere}.row time,.row>span{font-variant-numeric:tabular-nums;font-size:14px}
+.match{display:block;width:fit-content;background:#c2ebcc;color:#104e34;border-radius:14px;padding:3px 10px;font:600 13px/1.5 system-ui}
+.row .match{grid-column:2/-1}#match{margin:12px 0}#match[hidden]{display:none}
 @media(max-width:680px){main{grid-template-columns:1fr}body{padding:20px}header{gap:6px}#details{padding:18px}h1{margin-bottom:8px}}
 </style>
 <header><strong>Reachy Mini &nbsp; / &nbsp; Birdwatch</strong><span id="status" role="status">Connecting…</span></header>
@@ -21,6 +25,7 @@ footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px
 <main>
 <article><img id="photo" alt="" hidden><div id="details">
 <small id="label">Bird guide</small><h2 id="name">Waiting for a call</h2><em id="latin"></em>
+<span class="match" id="match" hidden>✓ Visually confirmed</span>
 <button id="say" hidden>Say name · Aiden</button>
 <p id="facts">When Reachy hears a bird, its likely identity will appear here.</p>
 <a id="credit" hidden target="_blank" rel="noreferrer">Wikipedia · article and image credits ↗</a>
@@ -28,10 +33,10 @@ footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px
 <aside><small>Detections &nbsp; / &nbsp; newest first</small><div id="list"></div></aside>
 </main>
 <footer>BirdNET v2.4 · Scores are model estimates. Repeated calls of the same species count once per minute. Times use the robot’s clock.<br>
-The guide requests species details and images from Wikipedia. Microphone audio stays on Reachy. Aiden uses the online Reachy service to speak the name.</footer>
+Visually confirmed means two camera frames matched the species heard. Guide photos come from Wikipedia. Birdwatch keeps microphone audio and camera frames on Reachy and saves neither. Aiden uses the online Reachy service for speech.</footer>
 <script>
 const el=id=>document.getElementById(id),day=el('day')
-let selected='',key='',version=0,retryUntil=0,replayUntil=0,cached=false
+let selected='',key='',version=0,retryUntil=0,replayUntil=0,cached=false,activeId
 function updateVoice(){
  const remaining=Math.max(0,Math.ceil((retryUntil-Date.now())/1000))
  el('cooldown').textContent=remaining?'Aiden is paused. New names can be requested in '+remaining+'s. Recent replays still work.':''
@@ -43,11 +48,13 @@ function updateVoice(){
 setInterval(updateVoice,1000)
 async function show(v,index){
  const token=++version
+ activeId=v?.id
  for(const [i,b] of [...el('list').children].entries()) b.setAttribute('aria-pressed',i===index)
  el('photo').hidden=el('credit').hidden=true
  el('label').textContent=v?'Bird guide · '+v.stamp.slice(11):'Bird guide'
  el('name').textContent=v?v.name:'No detections yet'
  el('latin').textContent=v?v.latin:''
+ el('match').hidden=!v?.confirmed
  el('facts').textContent=v?'Looking up this species…':'Bird calls identified on this date will appear here.'
  const say=el('say')
  say.hidden=!v
@@ -56,7 +63,7 @@ async function show(v,index){
  say.onclick=async()=>{
    replayUntil=Date.now()+12000;updateVoice()
    try{
-     const r=await fetch('/say?latin='+encodeURIComponent(v.latin),{method:'POST',headers:{'X-Birdwatch':'journal'}})
+     const r=await fetch('/say?latin='+encodeURIComponent(v.latin)+'&visit_id='+v.id,{method:'POST',headers:{'X-Birdwatch':'journal'}})
      if(r.status===429){
        const seconds=Number(r.headers.get('Retry-After'))||12
        if((await r.json()).detail==='Voice cooldown'){retryUntil=Date.now()+seconds*1000;replayUntil=0}
@@ -82,10 +89,10 @@ async function refresh(){
  if(requested!==selected)return
  el('status').textContent=data.status;el('notice').textContent=data.notice
  retryUntil=Date.now()+(data.voice_retry||0)*1000
- const current=data.visits.find(v=>v.latin===el('latin').textContent)
+ const current=data.visits.find(v=>v.id===activeId)
  cached=!!current?.replay;updateVoice()
  const entries=data.visits, dates=[...new Set([data.today,...data.days])]
- const next=JSON.stringify([selected,dates,entries[0]?.stamp,entries.length])
+ const next=JSON.stringify([selected,dates,entries[0]?.id,entries[0]?.confirmed,entries.length])
  if(key===next)return
  key=next
  day.replaceChildren(...dates.map(d=>new Option(d===data.today?'Today · '+d:d,d===data.today?'':d)))
@@ -94,7 +101,12 @@ async function refresh(){
  el('list').replaceChildren(...entries.map((v,i)=>{
  const b=document.createElement('button'),t=document.createElement('time'),n=document.createElement('b'),m=document.createElement('span')
  b.className='row';t.textContent=v.stamp.slice(11);n.textContent=v.name;m.textContent=v.score.toFixed(2)
- b.append(t,n,m);b.onclick=()=>show(v,i);return b}))
+ b.append(t,n,m)
+ if(v.confirmed){
+   const badge=document.createElement('span')
+   badge.className='match';badge.textContent=el('match').textContent;b.append(badge)
+ }
+ b.onclick=()=>show(v,i);return b}))
  show(entries[0],0)
  }catch{el('status').textContent='Reconnecting…'}
 }
