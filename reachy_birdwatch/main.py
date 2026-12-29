@@ -1,0 +1,180 @@
+"""Reachy Birdwatch. Only metadata leaves the three-second audio buffer."""
+from collections import deque
+from datetime import datetime
+from functools import lru_cache
+import json
+import logging
+import math
+from pathlib import Path
+import sqlite3
+import time
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+import numpy as np
+from reachy_mini import ReachyMiniApp
+from reachy_mini.utils import create_head_pose
+from scipy.signal import resample_poly
+
+MODEL = Path(__file__).parent / "model"
+LABELS = next(MODEL.glob("*Labels.txt")).read_text().splitlines()
+LOG = logging.getLogger(__name__)
+
+
+class Detector:
+    def __init__(self):
+        from ai_edge_litert.interpreter import Interpreter
+        self.net = Interpreter(model_path=str(next(MODEL.glob("*.tflite"))), num_threads=2)
+        self.net.allocate_tensors()
+        self.source = self.net.get_input_details()[0]["index"]
+        self.result = self.net.get_output_details()[0]["index"]
+
+    def detect(self, audio, rate):
+        signal = resample_poly(audio, 48000, rate).astype("f")
+        self.net.set_tensor(self.source, signal[None, :])
+        self.net.invoke()
+        logits = self.net.get_tensor(self.result)[0]
+        i = int(logits.argmax())
+        latin, name = LABELS[i].split("_", 1)
+        score = 1 / (1 + np.exp(-float(logits[i])))
+        if score >= .70 and latin != name and not latin.startswith("Human "):
+            return name, latin, round(float(score), 3)
+
+
+@lru_cache(maxsize=128)
+def guide(latin):
+    url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + quote(latin.replace(" ", "_"))
+    request = Request(url, headers={"User-Agent": "ReachyBirdwatch/1.0 (https://github.com/kevinwolf85/ReachybirdID)"})
+    with urlopen(request, timeout=5) as response:
+        info = json.load(response)
+    return dict(text=info.get("extract", ""), photo=info.get("thumbnail", {}).get("source"),
+                link=info["content_urls"]["desktop"]["page"])
+
+
+def turn(robot, yaw):
+    robot.goto_target(head=create_head_pose(yaw=yaw, degrees=True), duration=.85)
+
+
+class ReachyBirdwatch(ReachyMiniApp):
+    custom_app_url = "http://0.0.0.0:8042"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.status = "Preparing BirdNET"
+        self.notice = ""
+        self.db = Path.home() / ".local/share/reachy_birdwatch/journal.sqlite"
+        self.db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.db) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS visits
+                (stamp TEXT, name TEXT, latin TEXT, score REAL, yaw REAL)""")
+        self.settings_app.get("/journal")(self.journal)
+        self.settings_app.get("/species")(self.species)
+
+    def journal(self, day: str = ""):
+        today = datetime.now().date().isoformat()
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            visits = db.execute("SELECT * FROM visits WHERE substr(stamp,1,10)=? ORDER BY rowid DESC",
+                                (day or today,)).fetchall()
+            days = [r[0] for r in db.execute("SELECT DISTINCT substr(stamp,1,10) FROM visits ORDER BY 1 DESC")]
+        return dict(status=self.status, notice=self.notice, today=today, days=days,
+                    visits=[dict(v) for v in visits])
+
+    def species(self, latin: str):
+        with sqlite3.connect(self.db) as db:
+            if not db.execute("SELECT 1 FROM visits WHERE latin=?", (latin,)).fetchone():
+                return {}
+        try:
+            return guide(latin)
+        except (OSError, ValueError, KeyError):
+            return {}
+
+    def react(self, robot, stop, match, angle):
+        name, latin, score = match
+        yaw = None if angle is None else round(max(-25, min(25, 90 - math.degrees(angle))), 1)
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO visits VALUES (?,?,?,?,?)",
+                       (datetime.now().isoformat(timespec="seconds"), name, latin, score, yaw))
+        self.status = "Heard " + name
+        self.notice = "Direction unavailable" if yaw is None else ""
+        if yaw is not None:
+            try:
+                turn(robot, yaw)
+            except Exception:
+                LOG.exception("Head movement failed")
+                self.notice = "Head movement unavailable"
+        try:
+            if not stop.is_set():
+                from .voice import announce
+                stop.wait(announce(robot.media, name) + .3)
+        except Exception:
+            LOG.exception("Announcement failed")
+            self.notice = "Voice unavailable"
+        finally:
+            if yaw is not None:
+                try:
+                    turn(robot, 0)
+                except Exception:
+                    LOG.exception("Could not return to center")
+                    self.notice = "Check head movement"
+
+    def run(self, reachy_mini, stop_event):
+        media = reachy_mini.media
+        detector = Detector()
+        rate = media.get_input_audio_samplerate()
+        if rate <= 0:
+            raise RuntimeError("Reachy microphone unavailable")
+        media.start_recording()
+        media.start_playing()
+        audio = np.empty(0, dtype="f")
+        directions = deque(maxlen=12)
+        last_seen = {}
+        next_angle = rate // 4
+        quiet_until = 0
+        last_audio = time.monotonic()
+        self.status = "Listening"
+        try:
+            while not stop_event.is_set():
+                chunk = media.get_audio_sample()
+                now = time.monotonic()
+                if chunk is None or not chunk.size:
+                    if now - last_audio > 8:
+                        self.status = "Waiting for microphone"
+                    stop_event.wait(.01)
+                    continue
+                last_audio = now
+                # Drain queued playback and motor sounds before listening again.
+                if now < quiet_until:
+                    continue
+                self.status = "Listening"
+                mono = chunk.mean(axis=1) if chunk.ndim == 2 else chunk
+                audio = np.concatenate((audio, mono))
+                if len(audio) >= next_angle:
+                    try:
+                        doa = media.get_DoA()
+                    except Exception:
+                        doa = None
+                    angle = doa[0] if doa and 0 <= doa[0] <= math.pi else None
+                    directions.append((np.mean(audio[-rate//4:] ** 2), angle))
+                    next_angle += rate // 4
+                if len(audio) < rate * 3:
+                    continue
+                match = detector.detect(audio[:rate * 3], rate)
+                audio = audio[rate:]
+                next_angle -= rate
+                if not match or now - last_seen.get(match[1], -math.inf) < 60:
+                    continue
+                last_seen[match[1]] = now
+                angle = max(directions, key=lambda pair: pair[0])[1]
+                self.react(reachy_mini, stop_event, match, angle)
+                quiet_until = time.monotonic() + .7
+                audio = np.empty(0, dtype="f")
+                directions.clear()
+                next_angle = rate // 4
+        finally:
+            media.stop_recording()
+            media.stop_playing()
+
+
+if __name__ == "__main__":
+    ReachyBirdwatch().wrapped_run()

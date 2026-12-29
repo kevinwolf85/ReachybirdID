@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Birdwatch · Reachy Mini</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:4vw;max-width:1120px;background:#f6f4ea;color:#173f36;font:16px/1.5 system-ui}
+header,section,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:16px;border-bottom:1px solid #bac7b9}strong,small{font:bold 12px system-ui;letter-spacing:1.6px;text-transform:uppercase}
+#status{background:#e1ebd9;border-radius:30px;padding:7px 14px;font-size:14px}h1,h2{font:normal clamp(38px,5vw,64px)/1 Georgia;margin:28px 0 16px;letter-spacing:-1.5px}
+h2{font-size:36px;margin:12px 0 4px}main{display:grid;grid-template-columns:1.3fr 1fr;gap:28px;margin-top:24px}
+article{background:white;border-radius:18px;overflow:hidden;align-self:start}#details{padding:26px}
+img{width:100%;height:clamp(210px,28vw,350px);object-fit:contain;display:block;background:#14382e}
+[hidden]{display:none}p{margin:14px 0}a{color:#346044}select,button{color:inherit;font:inherit;background:none;border:1px solid #bac7b9;border-radius:8px;padding:10px;cursor:pointer}
+button{width:100%;border:0;text-align:left;border-bottom:1px solid #d4d8ca;padding:15px 12px}
+button[aria-pressed=true]{background:#dae5cd}button:hover{background:#e8eddf}time,em,footer{color:#52695e}
+footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px;overflow:auto}
+@media(max-width:680px){main{grid-template-columns:1fr}body{padding:20px}header{gap:6px}#details{padding:18px}h1{margin-bottom:8px}}
+</style>
+<header><strong>Reachy Mini &nbsp; / &nbsp; Birdwatch</strong><span id="status" role="status">Connecting…</span></header>
+<section><h1>Field journal</h1><select id="day" aria-label="Journal date"></select></section>
+<div id="count"></div><div id="notice"></div>
+<main>
+<article><img id="photo" alt="" hidden><div id="details">
+<small id="label">Bird guide</small><h2 id="name">Waiting for a call</h2><em id="latin"></em>
+<p id="facts">When Reachy hears a bird, its likely identity will appear here.</p>
+<a id="credit" hidden target="_blank" rel="noreferrer">Wikipedia · article and image credits ↗</a>
+</div></article>
+<aside><small>Detections &nbsp; / &nbsp; newest first</small><div id="list"></div></aside>
+</main>
+<footer>BirdNET v2.4 · Scores are model estimates. Repeated calls of the same species count once per minute. Times use the robot’s clock.<br>
+The guide requests species details and images from Wikipedia. Audio stays on Reachy.</footer>
+<script>
+const el=id=>document.getElementById(id),day=el('day')
+let selected='',key='',version=0
+async function show(v,index){
+ const token=++version
+ for(const [i,b] of [...el('list').children].entries()) b.setAttribute('aria-pressed',i===index)
+ el('photo').hidden=el('credit').hidden=true
+ el('label').textContent=v?'Bird guide · '+v.stamp.slice(11):'Bird guide'
+ el('name').textContent=v?v.name:'No detections yet'
+ el('latin').textContent=v?v.latin:''
+ el('facts').textContent=v?'Looking up this species…':'Bird calls identified on this date will appear here.'
+ if(!v)return
+ try{
+ const info=await (await fetch('/species?latin='+encodeURIComponent(v.latin))).json()
+ if(token!==version)return
+ if(!info.text)throw Error()
+ el('facts').textContent=info.text
+ if(info.link?.startsWith('https://en.wikipedia.org/')){el('credit').href=info.link;el('credit').hidden=false}
+ if(info.photo?.startsWith('https://')&&new URL(info.photo).hostname.endsWith('.wikimedia.org')){
+ const img=el('photo');img.alt=v.name;img.onerror=()=>img.hidden=true;img.src=info.photo;img.hidden=false}
+ }catch{if(token===version)el('facts').textContent='Guide unavailable. Select the entry to try again.'}
+}
+async function refresh(){
+ const requested=selected
+ try{
+ const data=await (await fetch('/journal?day='+requested)).json()
+ if(requested!==selected)return
+ el('status').textContent=data.status;el('notice').textContent=data.notice
+ const entries=data.visits, dates=[...new Set([data.today,...data.days])]
+ const next=JSON.stringify([selected,dates,entries[0],entries.length])
+ if(key===next)return
+ key=next
+ day.replaceChildren(...dates.map(d=>new Option(d===data.today?'Today · '+d:d,d===data.today?'':d)))
+ day.value=selected
+ el('count').textContent=new Set(entries.map(v=>v.latin)).size+' species  ·  '+entries.length+' detection'+(entries.length===1?'':'s')
+ el('list').replaceChildren(...entries.map((v,i)=>{
+ const b=document.createElement('button'),t=document.createElement('time'),n=document.createElement('b'),m=document.createElement('span')
+ b.className='row';t.textContent=v.stamp.slice(11);n.textContent=v.name;m.textContent=v.score.toFixed(2)
+ b.append(t,n,m);b.onclick=()=>show(v,i);return b}))
+ show(entries[0],0)
+ }catch{el('status').textContent='Reconnecting…'}
+}
+day.onchange=()=>{selected=day.value;refresh()}
+refresh();setInterval(refresh,4000)
+</script></html>
