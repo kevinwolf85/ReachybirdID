@@ -1,4 +1,5 @@
 """Run against a local, media-disabled Reachy MuJoCo simulator only."""
+import base64
 import json
 import math
 from pathlib import Path
@@ -13,7 +14,8 @@ import numpy as np
 from reachy_mini import ReachyMini
 from scipy.signal import resample_poly
 
-from reachy_birdwatch.main import ReachyBirdwatch, Detector, turn, bearing
+from reachy_birdwatch.main import LABELS, ReachyBirdwatch, Detector, turn, bearing
+from reachy_birdwatch.voice import synthesize
 
 assert bearing([(1, None)]) is None
 assert bearing([(1, .1), (.8, 2), (.7, 2), (.6, 2)]) == 2
@@ -55,7 +57,9 @@ with TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(
             observations.append(math.degrees(math.atan2(pose[1, 0], pose[0, 0])))
 
         proxy = Mock(media=media, goto_target=robot.goto_target, get_current_head_pose=robot.get_current_head_pose)
-        with patch("reachy_birdwatch.main.turn", measure), patch("reachy_birdwatch.main.urlopen", side_effect=OSError):
+        with (patch("reachy_birdwatch.main.turn", measure),
+              patch("reachy_birdwatch.main.urlopen", side_effect=OSError),
+              patch("reachy_birdwatch.voice.synthesize", return_value=(audio*24000/np.max(abs(audio))).astype("<i2").tobytes()) as speak):
             app.run(proxy, app.stop_event)
         measure(proxy, -25)
         measure(proxy, 0)
@@ -68,4 +72,24 @@ with TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(
     pcm = media.push_audio_sample.call_args.args[0]
     assert len(pcm) > 8000 and .05 < np.max(np.abs(pcm)) <= 1
     assert not app.notice
+    assert speak.call_args.args[0] == "House Finch"
     print("Simulation passed")
+
+with (patch("reachy_birdwatch.voice.get_token", return_value="test"),
+      patch("reachy_birdwatch.voice.httpx.post") as allocate,
+      patch("reachy_birdwatch.voice.connect") as connect):
+    allocate.return_value.status_code = 200
+    allocate.return_value.json.return_value = {"connect_url": "wss://example.org/realtime"}
+    ws = connect.return_value.__enter__.return_value
+    for i in (1749, 4771, 6000):
+        name = LABELS[i].split("_", 1)[1]
+        ws.recv.side_effect = map(json.dumps, [
+            {"type":"session.updated"},
+            {"type":"response.output_audio.delta","delta":base64.b64encode(b"ab").decode()},
+            {"type":"response.output_audio_transcript.done","transcript":name},
+            {"type":"response.done"}])
+        assert synthesize(name, "test", Mock(is_set=lambda:False)) == b"ab"
+        sent = [json.loads(c.args[0]) for c in ws.send.call_args_list[-3:]]
+        assert sent[0]["session"]["audio"]["output"]["voice"] == "Aiden"
+        assert name in sent[1]["item"]["content"][0]["text"]
+    print("Dynamic voice protocol passed")

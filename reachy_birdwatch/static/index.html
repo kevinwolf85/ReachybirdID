@@ -21,13 +21,14 @@ footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px
 <main>
 <article><img id="photo" alt="" hidden><div id="details">
 <small id="label">Bird guide</small><h2 id="name">Waiting for a call</h2><em id="latin"></em>
+<button id="say" hidden>Say name · Aiden</button>
 <p id="facts">When Reachy hears a bird, its likely identity will appear here.</p>
 <a id="credit" hidden target="_blank" rel="noreferrer">Wikipedia · article and image credits ↗</a>
 </div></article>
 <aside><small>Detections &nbsp; / &nbsp; newest first</small><div id="list"></div></aside>
 </main>
 <footer>BirdNET v2.4 · Scores are model estimates. Repeated calls of the same species count once per minute. Times use the robot’s clock.<br>
-The guide requests species details and images from Wikipedia. Audio stays on Reachy.</footer>
+The guide requests species details and images from Wikipedia. Microphone audio stays on Reachy. Aiden uses the online Reachy service to speak the name.</footer>
 <script>
 const el=id=>document.getElementById(id),day=el('day')
 let selected='',key='',version=0
@@ -39,7 +40,17 @@ async function show(v,index){
  el('name').textContent=v?v.name:'No detections yet'
  el('latin').textContent=v?v.latin:''
  el('facts').textContent=v?'Looking up this species…':'Bird calls identified on this date will appear here.'
+ const say=el('say')
+ say.hidden=!v
  if(!v)return
+ say.onclick=async()=>{
+   say.disabled=true
+   try{
+     const r=await fetch('/say?latin='+encodeURIComponent(v.latin),{method:'POST',headers:{'X-Birdwatch':'journal'}})
+     say.textContent=r.ok?'Requested · '+v.name:r.status===429?'Please wait a moment':'Request failed'
+   }catch{say.textContent='Connection failed'}
+   setTimeout(()=>{say.disabled=false;say.textContent='Say name · Aiden'},12000)
+ }
  try{
  const info=await (await fetch('/species?latin='+encodeURIComponent(v.latin))).json()
  if(token!==version)return

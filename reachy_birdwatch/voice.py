@@ -1,47 +1,93 @@
-"""Generate PCM locally. Only the listening thread calls this module."""
-import ctypes as c
-from pathlib import Path
-from zipfile import ZipFile
-from functools import lru_cache
+"""Request Aiden speech from Reachy's hosted realtime backend, text input only."""
+import base64
+import json
+import re
+import time
+from urllib.parse import urlsplit
 
-import espeakng_loader
+import httpx
+from huggingface_hub import get_token
 import numpy as np
 from scipy.signal import resample_poly
+from websockets.sync.client import connect
+
+ALLOCATOR = "https://pollen-robotics-reachy-mini-realtime-url.hf.space/session"
 
 
-@lru_cache(maxsize=1)
-def engine():
-    lib = espeakng_loader.load_library()
-    rate = lib.espeak_Initialize(2, 0, espeakng_loader.get_data_path().encode(), 0)
-    if rate <= 0 or lib.espeak_SetVoiceByName(b"en-us"):
-        raise RuntimeError("Speech initialization failed")
-    return lib, rate
+class VoiceError(Exception):
+    """Safe to show in the journal. Never expose session URLs or credentials."""
 
 
-def announce(media, name, label_index):
-    with ZipFile(Path(__file__).parent / "model/aiden.zip") as clips:
-        key = f"{label_index}.pcm"
-        if key in clips.namelist():
-            pcm = np.frombuffer(clips.read(key), dtype="<i2").astype("f") / 32768
-            rate = media.get_output_audio_samplerate()
-            media.push_audio_sample(resample_poly(pcm, rate, 16000))
-            return len(pcm) / 16000
+def normalized(text):
+    return re.sub(r"[^\w]", "", text.casefold())
 
-    lib, rate = engine()
-    parts = []
 
-    @c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_int, c.c_void_p)
-    def collect(data, count, events):
-        if data and count:
-            parts.append(c.string_at(data, 2 * count))
+def synthesize(name, hardware_id, stop):
+    token = get_token()
+    if not token:
+        raise VoiceError("Sign in to Hugging Face in Reachy Mini Control for Aiden.")
+    auth = "Bearer " + token
+    response = httpx.post(ALLOCATOR, headers={"X-Reachy-Mini-Authorization": auth,
+                          "User-Agent": "Reachy-Birdwatch/1.2"},
+                          json={"hardware_id": hardware_id} if hardware_id else {}, timeout=10)
+    if response.status_code != 200:
+        raise VoiceError(f"Reachy voice session unavailable (HTTP {response.status_code}).")
+    url = response.json()["connect_url"]
+    target = urlsplit(url)
+    if target.scheme != "wss" or not target.path.endswith("/realtime") or target.username:
+        raise VoiceError("Unexpected Reachy voice session address.")
+    pcm = {"type": "audio/pcm", "rate": None}
+    phrase = f"I hear {'an' if name[0].lower() in 'aeiou' else 'a'} {name}!"
+    parts = bytearray()
+    transcript = ""
+    with connect(url, additional_headers={"Authorization": auth, "OpenAI-Beta": "realtime=v1"},
+                 open_timeout=10, close_timeout=1) as ws:
+        ws.send(json.dumps({"type": "session.update", "session": {
+            "type": "realtime", "instructions": "Read the supplied sentence verbatim in English. Never add comments or change the species name.",
+            "audio": {"input": {"format": pcm}, "output": {"format": pcm, "voice": "Aiden"}},
+            "tools": []}}))
+        deadline = time.monotonic() + 25
+        requested = False
+        while not stop.is_set() and time.monotonic() < deadline:
+            try:
+                event = json.loads(ws.recv(timeout=.5))
+            except TimeoutError:
+                continue
+            kind = event["type"]
+            if kind == "session.updated" and not requested:
+                requested = True
+                ws.send(json.dumps({"type": "conversation.item.create", "item": {
+                    "type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": phrase}]}}))
+                ws.send(json.dumps({"type": "response.create"}))
+            elif kind in ("response.output_audio.delta", "response.audio.delta"):
+                parts.extend(base64.b64decode(event["delta"], validate=True))
+                if len(parts) > 320000:
+                    raise VoiceError("Unexpectedly long voice response.")
+            elif kind in ("response.output_audio_transcript.done", "response.audio_transcript.done"):
+                transcript = event.get("transcript", "")
+            elif kind == "error":
+                raise VoiceError("Reachy voice service rejected the request.")
+            elif kind == "response.done":
+                if transcript and normalized(name) not in normalized(transcript):
+                    raise VoiceError("Aiden changed the name. Try Say name again.")
+                if parts and len(parts) % 2 == 0:
+                    return bytes(parts)
+                raise VoiceError("Aiden returned no audio.")
+    raise VoiceError("Aiden timed out.")
+
+
+def announce(robot, name, stop):
+    try:
+        hardware_id = robot.client.get_status(wait=False).hardware_id
+        data = synthesize(name, hardware_id, stop)
+    except VoiceError:
+        raise
+    except Exception as exc:
+        raise VoiceError(f"Aiden unavailable ({type(exc).__name__}).") from None
+    if stop.is_set():
         return 0
-
-    lib.espeak_SetSynthCallback(collect)
-    phrase = f"I hear {('an' if name[0].lower() in 'aeiou' else 'a')} {name}!".encode()
-    if lib.espeak_Synth(phrase, c.c_size_t(len(phrase)+1), 0, 1, 0, 1, None, None) or not parts:
-        raise RuntimeError("No speech generated")
-    pcm = np.frombuffer(b"".join(parts), dtype="<i2").astype("f") / 45000
-    output = media.get_output_audio_samplerate()
-    audio = resample_poly(pcm, output, rate)
-    media.push_audio_sample(audio)
-    return len(audio) / output
+    audio = np.frombuffer(data, dtype="<i2").astype("f") / 32768
+    rate = robot.media.get_output_audio_samplerate()
+    robot.media.push_audio_sample(resample_poly(audio, rate, 16000))
+    return len(audio) / 16000

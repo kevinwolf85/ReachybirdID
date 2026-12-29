@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reachy_birdwatch"
-version = "1.1.0"
+version = "1.2.0"
 description = "Identify nearby birds, turn toward calls and keep a daily field journal."
 requires-python = ">=3.11"
-dependencies = ["reachy-mini>=1.16", "numpy", "scipy", "ai-edge-litert==2.5.0", "espeakng-loader==0.2.4"]
+dependencies = ["reachy-mini>=1.16", "numpy", "scipy", "ai-edge-litert==2.5.0", "websockets>=14", "httpx", "huggingface-hub"]
 keywords = ["reachy-mini-app"]
 
 [project.entry-points.reachy_mini_apps]
 reachy_birdwatch = "reachy_birdwatch.main:ReachyBirdwatch"
 
 [tool.setuptools.package-data]
-reachy_birdwatch = ["static/*", "model/*"]
+reachy_birdwatch = ["static/*", "model/*.tflite", "model/*Labels.txt", "model/LICENSE"]
 
 [project.optional-dependencies]
 sim = ["reachy-mini[mujoco]>=1.16"]

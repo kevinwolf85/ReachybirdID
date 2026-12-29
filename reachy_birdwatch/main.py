@@ -7,6 +7,8 @@ import logging
 import math
 from pathlib import Path
 import sqlite3
+from fastapi import Request as WebRequest, HTTPException
+from .voice import announce, VoiceError
 import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -88,6 +90,8 @@ class ReachyBirdwatch(ReachyMiniApp):
         super().__init__(*args, **kwargs)
         self.status = "Preparing BirdNET"
         self.notice = ""
+        self.pending_name = None
+        self.next_request = 0
         self.db = Path.home() / ".local/share/reachy_birdwatch/journal.sqlite"
         self.db.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db) as db:
@@ -95,6 +99,32 @@ class ReachyBirdwatch(ReachyMiniApp):
                 (stamp TEXT, name TEXT, latin TEXT, score REAL, yaw REAL)""")
         self.settings_app.get("/journal")(self.journal)
         self.settings_app.get("/species")(self.species)
+
+        self.settings_app.post("/say")(self.say)
+
+    async def say(self, request: WebRequest, latin: str):
+        if request.headers.get("X-Birdwatch") != "journal":
+            raise HTTPException(403)
+        if self.pending_name or time.monotonic() < self.next_request:
+            raise HTTPException(429)
+        with sqlite3.connect(self.db) as db:
+            row = db.execute("SELECT name FROM visits WHERE latin=? LIMIT 1", (latin,)).fetchone()
+        if not row or f"{latin}_{row[0]}" not in LABELS:
+            raise HTTPException(404)
+        self.next_request = time.monotonic() + 12
+        self.pending_name = row[0]
+        return {"queued": True}
+
+    def play_name(self, robot, name, stop):
+        self.status = "Asking Aiden · " + name
+        try:
+            duration = announce(robot, name, stop)
+            self.status = "Speaking · " + name
+            stop.wait(duration + .4)
+        except VoiceError as exc:
+            self.notice = str(exc)
+        except Exception:
+            self.notice = "Speaker unavailable"
 
     def journal(self, day: str = ""):
         today = datetime.now().date().isoformat()
@@ -132,8 +162,7 @@ class ReachyBirdwatch(ReachyMiniApp):
                 self.notice = "Head movement unavailable"
         try:
             if speak and not stop.is_set():
-                from .voice import announce
-                stop.wait(announce(robot.media, name, LABELS.index(f"{latin}_{name}")) + .4)
+                self.play_name(robot, name, stop)
             elif not speak:
                 stop.wait(1.5)
         except Exception:
@@ -165,6 +194,15 @@ class ReachyBirdwatch(ReachyMiniApp):
         self.status = "Listening"
         try:
             while not stop_event.is_set():
+                if self.pending_name:
+                    self.notice = ""
+                    self.play_name(reachy_mini, self.pending_name, stop_event)
+                    self.pending_name = None
+                    quiet_until = time.monotonic() + .7
+                    audio = np.empty(0, dtype="f")
+                    directions.clear()
+                    next_angle = rate // 10
+                    self.status = "Listening"
                 chunk = media.get_audio_sample()
                 now = time.monotonic()
                 if chunk is None or not chunk.size:
