@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import sqlite3
 from fastapi import Request as WebRequest, HTTPException
-from .voice import announce, VoiceError
+from .voice import Aiden, VoiceError
 import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -92,6 +92,7 @@ class ReachyBirdwatch(ReachyMiniApp):
         self.notice = ""
         self.pending_name = None
         self.next_request = 0
+        self.voice = Aiden()
         self.db = Path.home() / ".local/share/reachy_birdwatch/journal.sqlite"
         self.db.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db) as db:
@@ -105,24 +106,31 @@ class ReachyBirdwatch(ReachyMiniApp):
     async def say(self, request: WebRequest, latin: str):
         if request.headers.get("X-Birdwatch") != "journal":
             raise HTTPException(403)
-        if self.pending_name or time.monotonic() < self.next_request:
-            raise HTTPException(429)
+        wait = math.ceil(self.next_request - time.monotonic())
+        if self.pending_name or wait > 0:
+            raise HTTPException(429, "Replay busy", headers={"Retry-After": str(max(1, wait))})
         with sqlite3.connect(self.db) as db:
             row = db.execute("SELECT name FROM visits WHERE latin=? LIMIT 1", (latin,)).fetchone()
         if not row or f"{latin}_{row[0]}" not in LABELS:
             raise HTTPException(404)
+        delay = self.voice.remaining()
+        if delay and row[0] not in self.voice.cache:
+            raise HTTPException(429, "Voice cooldown", headers={"Retry-After": str(delay)})
         self.next_request = time.monotonic() + 12
         self.pending_name = row[0]
         return {"queued": True}
 
     def play_name(self, robot, name, stop):
-        self.status = "Asking Aiden · " + name
+        if self.voice.remaining() and name not in self.voice.cache:
+            return
+        self.status = "Preparing voice · " + name
         try:
-            duration = announce(robot, name, stop)
+            duration = self.voice.announce(robot, name, stop)
             self.status = "Speaking · " + name
             stop.wait(duration + .4)
         except VoiceError as exc:
-            self.notice = str(exc)
+            if not self.voice.remaining():
+                self.notice = str(exc)
         except Exception:
             self.notice = "Speaker unavailable"
 
@@ -134,7 +142,8 @@ class ReachyBirdwatch(ReachyMiniApp):
                                 (day or today,)).fetchall()
             days = [r[0] for r in db.execute("SELECT DISTINCT substr(stamp,1,10) FROM visits ORDER BY 1 DESC")]
         return dict(status=self.status, notice=self.notice, today=today, days=days,
-                    visits=[dict(v) for v in visits])
+                    voice_retry=self.voice.remaining(),
+                    visits=[dict(v, replay=v["name"] in self.voice.cache) for v in visits])
 
     def species(self, latin: str):
         with sqlite3.connect(self.db) as db:
@@ -194,6 +203,7 @@ class ReachyBirdwatch(ReachyMiniApp):
         self.status = "Listening"
         try:
             while not stop_event.is_set():
+                self.voice.expire()
                 if self.pending_name:
                     self.notice = ""
                     self.play_name(reachy_mini, self.pending_name, stop_event)
@@ -241,6 +251,7 @@ class ReachyBirdwatch(ReachyMiniApp):
                 directions.clear()
                 next_angle = rate // 10
         finally:
+            self.voice.close()
             media.stop_recording()
             media.stop_playing()
 

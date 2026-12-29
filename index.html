@@ -1,11 +1,49 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Reachy Birdwatch</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reachy Birdwatch · Field guide for Reachy Mini Wireless</title>
 <link rel="stylesheet" href="style.css">
-<small>REACHY MINI WIRELESS</small>
-<h1>Birdwatch</h1>
-<p>Give Reachy a window seat. When a bird calls, Reachy turns toward the sound, says the likely species and adds it to your field journal.</p>
-<p>Install and start Birdwatch from Reachy Mini Control. Open the app settings to browse the day’s detections, photos and facts.</p>
-<p>BirdNET runs on the robot. Wikipedia provides the optional online guide. No recordings are stored.</p>
-<a href="https://github.com/kevinwolf85/ReachybirdID">Source, credits and setup ↗</a>
-</html>
+<base target="_blank">
+</head>
+<body>
+<header><strong>Reachy Birdwatch</strong><nav aria-label="Guide"><a href="#setup" target="_self">Setup</a><a href="#help" target="_self">Help</a><a href="https://github.com/kevinwolf85/ReachybirdID" rel="noopener">GitHub ↗</a></nav></header>
+<main>
+<section class="hero">
+<div><small>Reachy Mini Wireless · 1.3</small>
+<h1>Who’s singing<br>outside?</h1>
+<p>Give Reachy a window seat. When a bird calls, Reachy listens for a match, turns toward the sound and tells you the likely species.</p>
+<a class="cta" href="#setup" target="_self">Set up Birdwatch ↓</a>
+</div>
+<figure><img src="jay.png" width="1536" height="1024" alt="Illustration of a calling Steller’s Jay perched on a pine branch"><figcaption>Steller’s Jay &nbsp; <i>Cyanocitta stelleri</i></figcaption></figure>
+</section>
+<section class="split" id="setup">
+<div><small>First flight</small><h2>Start on your robot</h2><p>This Space contains the installer and guide. Your robot runs Birdwatch and hosts your journal.</p></div>
+<ol>
+<li><h3>Connect to Reachy</h3>Open <a href="https://pollen-robotics-reachy-mini.hf.space/download" rel="noopener">Reachy Mini Control ↗</a> and connect over Wi-Fi. Sign in to Hugging Face in Control for Aiden speech.</li>
+<li><h3>Install the community app</h3>Choose <b>Discover apps</b>. Clear the Official and Private filters. Search for <code>reachy_birdwatch</code> by <b>kevinwolf85</b> and select Install. If it’s missing, reopen Control to refresh the list.</li>
+<li><h3>Open the field journal</h3>Stop any running app, start Birdwatch and wait for <b>Listening</b>. Keep the head clear of objects. Once the app is running you can close your laptop.</li>
+<li><h3>Try a call</h3>Play 10–15 seconds of a clear, single-species recording from one side at a comfortable volume. Use a quiet room away from wild birds. A match adds an entry, including test recordings.</li>
+</ol>
+</section>
+<section class="split">
+<div><small>Reading the journal</small><h2>From call to clue</h2><p>Choose a date, select an entry and press <b>Say name</b> to hear the name again. Photos show the species, not a camera capture.</p></div>
+<div><h3>How sure is Reachy?</h3><p>BirdNET analyzes a three-second window every second while listening. The top eligible label must score at least 0.70. A score of 0.77 does not mean a 77% chance of a correct ID. Compare the sound, local range and season.</p>
+<h3>Why did the count stay the same?</h3><p>Calls of the same species within a minute share one entry. Reachy can turn again after eight seconds. A detection count cannot tell you how many individual birds visited.</p>
+<h3>Where did the call come from?</h3><p>The microphone array estimates a bearing. Reachy turns up to 25° each way. Echoes, other voices and quiet calls can shift the estimate. A centered call or missing bearing may produce no visible turn.</p></div>
+</section>
+<section class="split" id="help">
+<div><small>Troubleshooting</small><h2>In the field</h2><p>Check the status line in your journal first. The app can identify birds even when speech is unavailable.</p></div>
+<div>
+<details open><summary>Why is Aiden paused or showing 429?</summary><p>The hosted service is limiting new requests. Follow the countdown and try <b>Say name</b> once it ends. Recent names marked <b>Replay</b> can still play locally. The timer indicates the next allowed attempt, not a guaranteed quota reset. Repeated restarts clear the replay cache.</p></details>
+<details><summary>I see detections but hear no voice</summary><p>Check the robot’s speaker volume, internet connection and Hugging Face sign-in. Choose a journal entry and press Say name. New requests can take several seconds. Replay buttons have a separate 12-second delay.</p></details>
+<details><summary>Why are there no detections?</summary><p>Check for Listening. Move closer to a single sound source and avoid fans, conversation and music. If the journal says Waiting for microphone, check the audio device in Control and restart Birdwatch. Quiet or overlapping calls may never pass the threshold.</p></details>
+<details><summary>How do I update or stop it?</summary><p>Stop Birdwatch from Control. Use Update when offered, then start it again. Reopen the journal if you still see the old controls. Stop the app before starting Conversation.</p></details>
+<details><summary>What leaves the robot?</summary><p>Birdwatch keeps microphone audio local and saves no recordings. The robot stores a journal of names, scores, times and requested angles. Hosted Aiden receives the announcement text and session authentication, including the robot hardware ID. Wikipedia receives species lookups. Wikimedia serves reference photos. Journal access has no login. Use trusted Wi-Fi and keep port 8042 private.</p></details>
+<details><summary>Can I use this commercially?</summary><p>The bundled BirdNET model is licensed for noncommercial use under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener">CC BY-NC-SA 4.0 ↗</a>. Review the model terms before deployment. This community project has no uptime guarantee.</p></details>
+</div>
+</section>
+</main>
+<footer><span>Reachy Birdwatch · Community app by kevinwolf85</span><a href="https://birdnet.cornell.edu/" rel="noopener">BirdNET ↗</a><a href="https://github.com/kevinwolf85/ReachybirdID/issues" rel="noopener">Report an issue ↗</a></footer>
+</body></html>

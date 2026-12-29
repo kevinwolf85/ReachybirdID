@@ -17,7 +17,7 @@ footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px
 </style>
 <header><strong>Reachy Mini &nbsp; / &nbsp; Birdwatch</strong><span id="status" role="status">Connecting…</span></header>
 <section><h1>Field journal</h1><select id="day" aria-label="Journal date"></select></section>
-<div id="count"></div><div id="notice"></div>
+<div id="count"></div><div id="notice" role="status"></div><div id="cooldown"></div>
 <main>
 <article><img id="photo" alt="" hidden><div id="details">
 <small id="label">Bird guide</small><h2 id="name">Waiting for a call</h2><em id="latin"></em>
@@ -31,7 +31,16 @@ footer{font-size:13px;margin:28px 0}#notice{color:#943d18}aside{max-height:620px
 The guide requests species details and images from Wikipedia. Microphone audio stays on Reachy. Aiden uses the online Reachy service to speak the name.</footer>
 <script>
 const el=id=>document.getElementById(id),day=el('day')
-let selected='',key='',version=0
+let selected='',key='',version=0,retryUntil=0,replayUntil=0,cached=false
+function updateVoice(){
+ const remaining=Math.max(0,Math.ceil((retryUntil-Date.now())/1000))
+ el('cooldown').textContent=remaining?'Aiden is paused. New names can be requested in '+remaining+'s. Recent replays still work.':''
+ const say=el('say')
+ const wait=Math.ceil((replayUntil-Date.now())/1000)
+ say.disabled=wait>0 || (remaining>0&&!cached)
+ say.textContent=wait>0?'Replay in '+wait+'s':cached?'Replay · Aiden':remaining?'Voice paused':'Say name · Aiden'
+}
+setInterval(updateVoice,1000)
 async function show(v,index){
  const token=++version
  for(const [i,b] of [...el('list').children].entries()) b.setAttribute('aria-pressed',i===index)
@@ -43,13 +52,18 @@ async function show(v,index){
  const say=el('say')
  say.hidden=!v
  if(!v)return
+ cached=v.replay;updateVoice()
  say.onclick=async()=>{
-   say.disabled=true
+   replayUntil=Date.now()+12000;updateVoice()
    try{
      const r=await fetch('/say?latin='+encodeURIComponent(v.latin),{method:'POST',headers:{'X-Birdwatch':'journal'}})
-     say.textContent=r.ok?'Requested · '+v.name:r.status===429?'Please wait a moment':'Request failed'
-   }catch{say.textContent='Connection failed'}
-   setTimeout(()=>{say.disabled=false;say.textContent='Say name · Aiden'},12000)
+     if(r.status===429){
+       const seconds=Number(r.headers.get('Retry-After'))||12
+       if((await r.json()).detail==='Voice cooldown'){retryUntil=Date.now()+seconds*1000;replayUntil=0}
+       else replayUntil=Date.now()+seconds*1000
+     }else if(!r.ok)throw Error()
+   }catch{el('notice').textContent='Replay failed. Check your connection.';replayUntil=0}
+   updateVoice()
  }
  try{
  const info=await (await fetch('/species?latin='+encodeURIComponent(v.latin))).json()
@@ -67,8 +81,11 @@ async function refresh(){
  const data=await (await fetch('/journal?day='+requested)).json()
  if(requested!==selected)return
  el('status').textContent=data.status;el('notice').textContent=data.notice
+ retryUntil=Date.now()+(data.voice_retry||0)*1000
+ const current=data.visits.find(v=>v.latin===el('latin').textContent)
+ cached=!!current?.replay;updateVoice()
  const entries=data.visits, dates=[...new Set([data.today,...data.days])]
- const next=JSON.stringify([selected,dates,entries[0],entries.length])
+ const next=JSON.stringify([selected,dates,entries[0]?.stamp,entries.length])
  if(key===next)return
  key=next
  day.replaceChildren(...dates.map(d=>new Option(d===data.today?'Today · '+d:d,d===data.today?'':d)))
